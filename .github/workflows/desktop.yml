@@ -1,0 +1,35 @@
+name: Desktop
+
+# Builds the Chromebook (Linux) app in Desktop/. The iPhone app's workflow (ios.yml) is separate
+# and is not changed by this one.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "Desktop/**"
+      - ".github/workflows/desktop.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the Chromebook app (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install GTK 4 development files
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev
+          pkg-config --modversion gtk4
+      - name: Install Swift
+        uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a # v2.4.0
+        with:
+          swift-version: "6.1"
+      - name: Tool versions
+        run: swift --version
+      - name: Build the desktop app
+        run: swift build --package-path Desktop -c release
