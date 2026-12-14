@@ -1,7 +1,7 @@
 name: Desktop
 
-# Builds the Chromebook (Linux) app in Desktop/. The iPhone app's workflow (ios.yml) is separate
-# and is not changed by this one.
+# Builds the Chromebook (Linux) app in Desktop/, opens it on a virtual screen and takes a picture
+# of the window. The iPhone app's workflow (ios.yml) is separate and is not changed by this one.
 on:
   workflow_dispatch:
   push:
@@ -18,12 +18,15 @@ jobs:
     name: Build the Chromebook app (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      # Only to put the window's picture on the desktop-screenshot pre-release.
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Install GTK 4 development files
+      - name: Install GTK 4, a virtual screen and a screenshot tool
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev
+          sudo apt-get install -y libgtk-4-dev xvfb imagemagick
           pkg-config --modversion gtk4
       - name: Install Swift
         uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a # v2.4.0
@@ -33,3 +36,35 @@ jobs:
         run: swift --version
       - name: Build the desktop app
         run: swift build --package-path Desktop -c release
+      - name: Open the app on a virtual screen and take a picture
+        env:
+          # No GPU on GitHub's machines: draw with the CPU, on X11 (what Xvfb provides).
+          GDK_BACKEND: x11
+          GSK_RENDERER: cairo
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
+            Desktop/.build/release/MAIPAGDesktop & app=$!
+            sleep 6
+            kill -0 "$app" || { echo "The app closed before its window could be seen"; exit 1; }
+            import -window root build/desktop-window.png
+            kill "$app" || true
+          '
+          ls -l build/desktop-window.png
+      - name: Keep the picture with this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-window-${{ github.run_number }}
+          path: build/desktop-window.png
+          if-no-files-found: error
+          retention-days: 14
+      - name: Put the picture on the desktop-screenshot pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view desktop-screenshot >/dev/null 2>&1 || \
+            gh release create desktop-screenshot --prerelease --latest=false \
+              --title "Desktop app screenshot" --notes "The newest picture of the Chromebook app's window, replaced on every Desktop build."
+          gh release upload desktop-screenshot build/desktop-window.png --clobber
