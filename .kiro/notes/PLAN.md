@@ -1,6 +1,6 @@
 # MAIPA-G plan
 
-**Status (14 November 2026, afternoon Eastern): this batch ("Thirteenth follow-up", at the end) removes the 250-step stop, makes compaction run inside replies on the phone and the computer, fixes web search, keeps running chats saved, and brings computer files to the phone through GitHub. Owner: build it ("idgaF" to the questions).**
+**Status (21 December 2026, afternoon Eastern): this batch ("His screenshots of 21 December 2026", at the end) stops a chat's screenshots from pushing replies onto the phone, keeps connector sign-ins (Cloudflare) alive on the computer, lets GitHub API calls carry a body with any AI, and stops the AI spending whole steps on the chat's status. Asked him what "context is never the same" means; not built until he answers.**
 
 Confirmed on the owner's phone with build 55 (4:04 PM), build 59 (6:42 PM), and build 60 (7:20 PM):
 saving works (Settings and the side menu showed "Saved just now", and the 173 MB Continuum .ipa is
@@ -1778,3 +1778,60 @@ installed 213 or 214, so this goes out as one build with everything.
   one, the patterns compile once; opening reads and decodes off the actor (12 MB chat: 0.17 s) and
   checks for secrets afterwards in the background (files MAIPA-G saved itself aren't checked again).
 Tests: `OwnerChatFixesTests`.
+
+## His screenshots of 21 December 2026: slow, failing, and "one photo is too much for the vm"
+His words: "Takes so long. For the Simplest stuff. Tools take for ever. A lot of stuff fails. Context
+is never the same from what it was if I leave the app for a bit and come back. And I guess one photo
+is To much for the vm." Four screenshots of the Signer chat bd0fc0a8 ("Redesign Complete",
+snes-tas-studio, GPT-6.3 Astra on his custom gateway `custom-vilao`, Max thinking, Autonomous).
+
+**Measured from the chat in MAIPA-G-data (34 messages, 513 steps):**
+- From his 11:23 AM screenshot on, every reply ran on the phone ("the attached files are too big to
+  send there"), the 1:57 PM one too, which had no picture. The phone counted every picture in the
+  chat against the request's 3 MB: 17 screenshots of 113-198 KB each reached 3.06 MB at that
+  message. The computer already gets the chat's files as real files through MAIPA-G-data.
+- On the phone the 11:49 AM reply took 123 minutes: 83 of model calls, 3 of tools, and 35 paused
+  while he was away (12:28 to 1:04 PM). Five model calls cut off by pauses were thrown away (66 s,
+  165 s, 24 s, 50 s, 6 s). Phone calls also took longer to start (55-63 s on average) than the
+  computer's just before (24-36 s) with prompts of the same size, probably because the phone sends
+  every picture with every call (about 5 MB) over its own connection.
+- The AI is most of the wait: each call took 25 s to 3.5 minutes to start; tools took 1-11 s. His
+  AI made one tool call per step every time (0 of 491 steps had two; his OneProvider chats had two
+  or more in 14-68% of steps), so every search is a whole call. "Where." took 3 calls (2m 47s):
+  `update_session_information`, `web_search`, the answer. `update_session_information` had 50 steps
+  of its own in this chat, 29 minutes of AI time, and the app never applies it
+  (`applySessionInformationUpdates` is still the TODO from 12 November).
+- Failures (23 tool calls): GitHub's `api_request` body arrived as `{}` 11 times out of 11 with his
+  AI (query 3 of 3), so starting the build workflow failed 10 times with 422 "ref wasn't supplied";
+  the sub-agent said "Blocked by the GitHub connector's schema". Cloudflare answered "Authentication
+  required" 6 times on the computer in the 9:39 AM reply (the first Cloudflare call, 10:10, already
+  failed): the computer gets the phone's access token as it is and can never renew it. The AI then
+  sent him to Cloudflare's dashboard, which became the 4 hours of "Which." / "Where." screenshots and
+  his 1:57 PM message; the same reply on the phone deployed it itself. His gateway cut one
+  `run_command` short ("call input truncated", its own error), one GitHub answer was too big, and
+  the rest were ordinary 404s.
+
+**Built (one build):**
+- Pictures the computer already has (same size) don't go inside the request again; the runner reads
+  its own copies in `~/attachments/` (`VMTurnRunner.chatAttachmentData`). Pictures that aren't there
+  go newest first within 3 MB, the newest message's always (`VMTurnRequest.inlineAttachments`); only
+  when those alone don't fit does the reply stay on the phone.
+- Connector sign-ins on the computer: renewed on the phone before the hand-over when they'd run out
+  within 50 minutes (`ConnectorLibrary.renewSignInsForComputer`); while the phone follows the reply,
+  once a minute, renewed within 20 minutes and handed over when changed
+  (`connector-refresh.json.gz`, `ChatSession.keepComputerSignInsFresh`, its own timer since the
+  runner writes no state while a tool waits). On the computer a refused sign-in waits up to 10
+  minutes for the phone's next one (`HandedOverSignIns`), then tells the AI to ask the person to open
+  MAIPA-G instead of giving steps by hand; after one wait runs out the next refusal doesn't wait.
+- `api_request` (GitHub, Telegram and the other built-in APIs) takes the body as JSON text
+  (`body_json`); JSON text put in `body` goes as JSON.
+- `update_session_information` only rides along with other tool calls, never a step of its own, and
+  is skipped for a quick answer (prompt and tool description).
+Tests: `ScreenshotChatFixesTests`.
+
+**Not changed:** how fast his AI itself answers (the gateway and Max thinking). Mentioned to him in
+one line. The app still doesn't apply `update_session_information` (title, status in the chat list);
+mentioned in one line, waiting for his yes.
+
+**Asked him:** what "context is never the same" means when he comes back (the number in the
+Context circle, the AI forgetting what it did, or the chat showing something different).

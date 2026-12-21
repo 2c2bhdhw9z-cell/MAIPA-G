@@ -566,6 +566,21 @@ final class ConnectorLibrary {
         }
     }
 
+    /// Renews, before they go to the chat computer, the sign-ins in `computerRunConnectors()` that
+    /// would run out within `margin`: the computer can't renew one itself. A reply there was handed
+    /// a Cloudflare sign-in near its end, and every Cloudflare call failed with "Authentication
+    /// required" (21 December 2026). Each renewal waits at most 15 seconds.
+    func renewSignInsForComputer(margin: TimeInterval) async {
+        let computerID = computerConnector()?.id
+        for configuration in connected where configuration.kind == .remote && configuration.id != computerID && states[configuration.id] == .connected {
+            guard let credential = Keychain.value(ConnectorCredential.self, account: credentialKey(configuration.id)),
+                  credential.needsRefresh(margin: margin) else { continue }
+            _ = try? await AgentLoop.bounded(seconds: 15, label: "Renewing \(configuration.displayName)'s sign-in") {
+                try await self.refreshCredential(credential, for: configuration)
+            }
+        }
+    }
+
     func setTool(_ name: String, enabled: Bool, for configuration: ConnectorConfiguration) async {
         var copy = configuration
         if enabled { copy.disabledTools.remove(name) }

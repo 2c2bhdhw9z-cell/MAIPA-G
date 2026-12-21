@@ -85,6 +85,61 @@ public actor HandedOverTokens: GitHubTokenProvider {
     }
 }
 
+/// Connector sign-ins (Cloudflare and other remote connectors) handed over by the phone while it
+/// follows a reply (`connector-refresh.json.gz` in the run's folder, read and deleted at once).
+/// The computer never gets a refresh token, so it can't renew a sign-in itself: when a connector
+/// refuses one here, the session asks this for the phone's next one and waits up to
+/// `waitForFresh` for it. After a wait that ran out, the next refusal fails at once until a new
+/// one arrives, so a reply left alone doesn't wait again on every call.
+///
+/// Before 21 December 2026 a refused sign-in simply failed: the 500 MiB SignerKit build couldn't
+/// be deployed from the computer ("Authentication required" six times), and the AI sent the owner
+/// to Cloudflare's dashboard instead.
+public actor HandedOverSignIns {
+    private let file: URL
+    private let waitForFresh: TimeInterval
+    private let pollNanoseconds: UInt64
+    private var tokens: [UUID: String] = [:]
+    private var gaveUp: Set<UUID> = []
+
+    public init(file: URL, waitForFresh: TimeInterval = 600, pollSeconds: Double = 5) {
+        self.file = file
+        self.waitForFresh = waitForFresh
+        pollNanoseconds = UInt64(max(pollSeconds, 0.01) * 1_000_000_000)
+    }
+
+    /// A sign-in for `connector` other than `current`, once the phone has handed one over.
+    public func newer(than current: ConnectorCredential, for connector: ConnectorConfiguration) async throws -> ConnectorCredential {
+        let started = Date()
+        while true {
+            takeHandedOver()
+            if let token = tokens[connector.id], token != current.accessToken {
+                gaveUp.remove(connector.id)
+                var renewed = current
+                renewed.accessToken = token
+                return renewed
+            }
+            if gaveUp.contains(connector.id) || Date().timeIntervalSince(started) >= waitForFresh {
+                gaveUp.insert(connector.id)
+                throw ToolInputError("\(connector.displayName)'s sign-in ran out on this computer, and it can't be renewed here: MAIPA-G renews it from the phone while the app is open, and no new one came in time. Tell the person in one line to open MAIPA-G, then try \(connector.displayName) again. Don't give them steps to do it by hand instead.")
+            }
+            try await Task.sleep(nanoseconds: pollNanoseconds)
+        }
+    }
+
+    /// False after a wait for `connector` ran out, until a new sign-in for it arrives.
+    func waitsAgain(for connector: ConnectorConfiguration) -> Bool { !gaveUp.contains(connector.id) }
+
+    private func takeHandedOver() {
+        guard let data = try? Data(contentsOf: file) else { return }
+        try? FileManager.default.removeItem(at: file)
+        guard let handed = try? VMCoding.unpack(VMSecrets.self, from: data) else { return }
+        for connector in handed.connectors {
+            if let token = connector.accessToken, !token.isEmpty { tokens[connector.configuration.id] = token }
+        }
+    }
+}
+
 /// Writes the runner's state after each step: `state/<n>.json.gz`, then `seq` names it. Files are
 /// renamed into place, so the phone never reads half a file. The phone reads a big state in
 /// several pieces, one command each, so an older state stays until it has been replaced for
@@ -221,7 +276,7 @@ public struct VMTurnRunner: Sendable {
         let input = AgentTurnInput(
             chat: request.chat, route: request.route.route, systemPrompt: request.systemPrompt + Self.promptNote(machine: machine, hasConnectors: setup.connectorCount > 0),
             tools: setup.tools, allowTools: request.allowTools, spendLimit: request.spendLimit,
-            attachmentData: request.attachmentData, fallbackModels: request.fallbackModels, requiresInitialSpendApproval: false,
+            attachmentData: Self.chatAttachmentData(request: request, home: home), fallbackModels: request.fallbackModels, requiresInitialSpendApproval: false,
             steering: steering, resumeNote: request.resumeNote, autoApprove: true
         )
         // Tool output too long for the AI is kept whole in ~/.maipa-g/outputs/<callID>.txt, for this
@@ -299,6 +354,23 @@ public struct VMTurnRunner: Sendable {
         await saver?.step(chat: request.chat, turn: final, runID: request.id, final: true)
         await setup.close()
         logger.progress("MAIPA-G finished reply \(request.id): \(final.status.rawValue).")
+    }
+
+    /// The chat's pictures and PDFs for the AI here: the ones in the request, and the ones the
+    /// phone put on this computer before the reply (`~/attachments/…`, used only when the size
+    /// matches), which it no longer sends inside the request as well (`VMTurnRequest.inlineAttachments`).
+    static func chatAttachmentData(request: VMTurnRequest, home: URL) -> [UUID: Data] {
+        var data = request.attachmentData
+        for message in request.chat.messages {
+            guard case .user(let user) = message.body else { continue }
+            for attachment in user.attachments where attachment.kind == .image || attachment.kind == .pdf {
+                guard data[attachment.id] == nil, attachment.bytes > 0, attachment.bytes <= VMTurnRequest.largestSentAttachmentBytes else { continue }
+                let file = home.appendingPathComponent(ComputerControl.attachmentHomePath(attachment))
+                guard let bytes = try? Data(contentsOf: file), bytes.count == attachment.bytes else { continue }
+                data[attachment.id] = bytes
+            }
+        }
+        return data
     }
 
     /// Steering the AI didn't see, oldest first: the inbox (taken from files, in order), then the
@@ -501,9 +573,17 @@ public struct VMTurnRunner: Sendable {
             tools.append(ReadWebPageTool(transport: transport))
         }
         var sessions: [MCPConnectorSession] = []
+        // A sign-in that runs out here is renewed with the phone's next one, as GitHub's was before
+        // it could renew itself.
+        let signIns = HandedOverSignIns(file: folder.appendingPathComponent(VMRun.connectorSignInsFile))
         for connector in secrets.connectors where connector.configuration.kind == .remote {
             let credential = connector.accessToken.map { ConnectorCredential(accessToken: $0, clientID: "maipa-g-computer") }
-            let session = MCPConnectorSession(configuration: connector.configuration, credential: credential, staticHeaders: connector.headers)
+            let configuration = connector.configuration
+            let session = MCPConnectorSession(
+                configuration: configuration, credential: credential, staticHeaders: connector.headers,
+                refreshCredential: { current in try await signIns.newer(than: current, for: configuration) },
+                renewsWithoutRefreshToken: true
+            )
             let connected = (try? await AgentLoop.bounded(seconds: 20, label: "Connecting \(connector.configuration.displayName)") { try await session.connect() }) != nil
             guard connected else {
                 logger.progress("Connector \(connector.configuration.displayName) couldn't connect from this computer.")

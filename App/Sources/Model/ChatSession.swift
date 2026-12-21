@@ -2323,7 +2323,6 @@ final class ChatSession: Identifiable {
         if !(chat.additionalRepos ?? []).isEmpty { return fallBack("this chat works on several repos, which only the phone can do so far") }
         if let repoContext, repoContext.ref.isGitLab { return fallBack("GitLab projects only run on the phone so far") }
         if chat.repo != nil, repoContext == nil { return nil }
-        if attachmentData.values.reduce(0, { $0 + $1.count }) > 3_000_000 { return fallBack("the attached files are too big to send there") }
         // Pictures and videos are made on the phone, where the picture tools are.
         let lastAttachments = chat.messages.last(where: { $0.userText != nil })?.userAttachments ?? []
         if MediaRequest.wanted(lastMessage, hasImageAttachments: lastAttachments.contains { $0.kind == .image }, chatHasPictures: !chatPictures().isEmpty, workingOnRepo: chat.repo != nil) { return nil }
@@ -2356,8 +2355,15 @@ final class ChatSession: Identifiable {
         if userStoppedExplicitly { return nil }
         // The chat's files go there first, as the real files: the runner can't reach the phone's.
         var systemPrompt = input.systemPrompt
-        if let filesNote = await putChatFilesOnComputer(vm.computer, app: app) { systemPrompt += "\n\n" + filesNote }
+        let chatFilesThere = await putChatFilesOnComputer(vm.computer, app: app)
+        if let filesNote = chatFilesThere.note { systemPrompt += "\n\n" + filesNote }
         if userStoppedExplicitly { return nil }
+        // Pictures already there aren't sent again inside the request: the runner reads its own
+        // copies. Counting every picture in the chat sent each reply to the phone once a chat had
+        // about 3 MB of screenshots (21 December 2026).
+        guard let inlineAttachments = VMTurnRequest.inlineAttachments(attachmentData, chat: chat, onComputer: chatFilesThere.placed) else {
+            return fallBack("the attached files are too big to send there")
+        }
         var repo: VMTurnRepo?
         if let repoContext, let chatRepo = chat.repo {
             let staged = await changeWorkspace?.stagedChanges() ?? []
@@ -2380,10 +2386,14 @@ final class ChatSession: Identifiable {
             lastUserMessage: lastMessage, webEnabled: webEnabled, repo: repo,
             specMode: effectiveMode == .spec && repoContext != nil, specGate: chat.kiroSpec, specKind: specKind,
             supervised: permissionMode == .supervised, acceptedChanges: chat.acceptedChanges ?? [],
-            attachmentData: attachmentData, memories: app.memories.memories,
+            attachmentData: inlineAttachments, memories: app.memories.memories,
             dataRepository: dataToken == nil ? nil : dataRepository, dataBranch: dataBranch
         )
+        // Connector sign-ins go over renewed when they'd run out within 50 minutes: the computer
+        // can't renew them itself, and the phone renews them while it follows the reply.
+        await app.connectors.renewSignInsForComputer(margin: 50 * 60)
         let secrets = ComputerRuns.secrets(app: app, githubToken: githubToken, dataToken: dataToken)
+        handedOverSignIns = Self.signInFingerprint(secrets.connectors)
         do {
             let packed = try VMCoding.pack(request)
             try await AgentLoop.bounded(seconds: 120, label: "Handing the reply to your computer") {
@@ -2421,6 +2431,7 @@ final class ChatSession: Identifiable {
     private func followRun(id: String, vm: VMControl, app: AppModel) -> AgentRun {
         let handle = VMRunHandle(id: id, control: vm)
         computerHandle = handle
+        keepComputerSignInsFresh(id: id, vm: vm, app: app)
         return AgentRun.onComputer(handle, startingTurn: lastTurn ?? AssistantTurn()) { [weak self, weak app] state in
             await self?.applyComputerState(state, vm: vm, app: app)
         }
@@ -2547,6 +2558,42 @@ final class ChatSession: Identifiable {
                 }
             }
         }
+    }
+
+    /// What the computer was last handed as connector sign-ins (a hash, never the tokens).
+    @ObservationIgnored private var handedOverSignIns: Int?
+    @ObservationIgnored private var signInRefreshTask: Task<Void, Never>?
+
+    /// While a reply on the computer is followed, once a minute (and straight away when it is
+    /// picked up again): connector sign-ins (Cloudflare and the like) that would run out within 20
+    /// minutes are renewed here, and the ones that changed are handed over. The computer can't
+    /// renew them itself, and a connector that refuses its sign-in there waits for the next one.
+    /// It runs on its own timer, as the runner writes no new state while a tool waits.
+    private func keepComputerSignInsFresh(id: String, vm: VMControl, app: AppModel) {
+        signInRefreshTask?.cancel()
+        signInRefreshTask = Task { @MainActor [weak self, weak app] in
+            while !Task.isCancelled {
+                guard let self, let app, self.chat.computerRunID == id else { return }
+                await app.connectors.renewSignInsForComputer(margin: 20 * 60)
+                let connectors = app.connectors.computerRunConnectors()
+                let fingerprint = ChatSession.signInFingerprint(connectors)
+                if !connectors.isEmpty, fingerprint != self.handedOverSignIns,
+                   (try? await vm.handOverConnectorSignIns(id: id, connectors: connectors)) != nil {
+                    self.handedOverSignIns = fingerprint
+                }
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+            }
+        }
+    }
+
+    /// A hash of the connector sign-ins, to notice a renewed one without keeping the tokens.
+    static func signInFingerprint(_ connectors: [VMConnector]) -> Int {
+        var hasher = Hasher()
+        for connector in connectors.sorted(by: { $0.configuration.id.uuidString < $1.configuration.id.uuidString }) {
+            hasher.combine(connector.configuration.id)
+            hasher.combine(connector.accessToken)
+        }
+        return hasher.finalize()
     }
 
     /// Getting ready (connectors, the repo copy, the computer, the balance) may take this long in
@@ -3303,12 +3350,14 @@ final class ChatSession: Identifiable {
     /// Puts the chat's newest 50 files on the computer before a reply runs there (the runner
     /// can't reach the phone's files), and says where they are for the reply's system prompt.
     /// Files already there aren't sent again. A file that can't go is named, so the AI says so.
-    private func putChatFilesOnComputer(_ control: ComputerControl, app: AppModel) async -> String? {
+    /// `placed` is the files that are there now, which the request then doesn't carry again.
+    private func putChatFilesOnComputer(_ control: ComputerControl, app: AppModel) async -> (note: String?, placed: Set<UUID>) {
         let files = Array(chatFiles().suffix(50))
-        guard !files.isEmpty else { return nil }
+        guard !files.isEmpty else { return (nil, []) }
         let link = ComputerRuns.chatFileLink(app: app)
         let present = (try? await control.filesPresent(files.map { (ComputerControl.attachmentHomePath($0), $0.bytes) })) ?? []
         var placed: [String] = []
+        var placedIDs = Set<UUID>()
         var failed: [String] = []
         for file in files {
             if userStoppedExplicitly { break }
@@ -3322,10 +3371,11 @@ final class ChatSession: Identifiable {
                 }
             }
             placed.append("- ~/\(path): \"\(file.name)\", \(file.bytes) bytes")
+            placedIDs.insert(file.id)
         }
         var note = "Files attached in this chat, as the real files on this computer (work on them with run_command; look at a picture yourself with view_computer_picture):\n" + placed.joined(separator: "\n")
         if !failed.isEmpty { note += "\nThese couldn't be put on this computer; say so if the work needs them: " + failed.joined(separator: ", ") }
-        return note
+        return (note, placedIDs)
     }
 
     func chatPictures() -> [AttachmentReference] {

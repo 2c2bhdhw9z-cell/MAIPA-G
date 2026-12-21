@@ -27,6 +27,8 @@ public enum VMRun {
     public static func folder(_ id: String) -> String { "\(root)/\(id)" }
     /// Where the phone puts the next MAIPA-G-data token (read and deleted by the runner).
     public static let dataTokenRefreshFile = "data-token-refresh.json.gz"
+    /// Where the phone puts renewed connector sign-ins (read and deleted by the runner).
+    public static let connectorSignInsFile = "connector-refresh.json.gz"
 
     public static func newTurnID() -> String { "turn-" + UUID().uuidString.lowercased() }
     public static func jobRunID(_ job: UUID) -> String { "job-" + job.uuidString.lowercased() }
@@ -108,7 +110,8 @@ public struct VMTurnRequest: Codable, Sendable, Hashable {
     public var acceptedChanges: [String]
     /// Steering typed before the runner started.
     public var earlySteering: [String]
-    /// Pictures and PDFs on the newest message, keyed by attachment id.
+    /// The chat's pictures and PDFs that aren't on the computer already, keyed by attachment id
+    /// (`inlineAttachments`). The runner reads the rest from its own copies in `~/attachments/`.
     public var attachmentData: [UUID: Data]
     /// The person's saved memories, so the AI on the computer can add and edit them like it does
     /// on the phone. What it saves comes back in `VMTurnState.memories`.
@@ -133,6 +136,54 @@ public struct VMTurnRequest: Codable, Sendable, Hashable {
         self.repo = repo; self.specMode = specMode; self.specGate = specGate; self.specKind = specKind; self.supervised = supervised
         self.acceptedChanges = acceptedChanges; self.earlySteering = earlySteering; self.attachmentData = attachmentData
         self.memories = memories; self.dataRepository = dataRepository; self.dataBranch = dataBranch; self.createdAt = createdAt
+    }
+
+    /// The most picture and PDF bytes a request carries itself: it goes onto the computer through
+    /// the computer's command tool, unlike the chat's files, which the computer downloads.
+    public static let inlineAttachmentBudget = 3_000_000
+    /// The biggest picture or PDF the AI is sent at all (the phone's limit too).
+    public static let largestSentAttachmentBytes = 32 * 1_048_576
+
+    /// The pictures and PDFs that go inside the request. One the computer already has byte for
+    /// byte (`onComputer`, where the runner reads it) stays out. The rest go newest first within
+    /// `budget`; older ones past it are left out (the AI sees them named as earlier attachments).
+    /// The newest message's always go, and nil means even they don't fit.
+    ///
+    /// Every picture in the chat used to count against the 3 MB, so in a chat of screenshots
+    /// (about 180 KB each) every reply from the 17th on ran on the phone, even one with no
+    /// picture, and paused whenever the app was left (owner, 21 December 2026: "one photo is
+    /// too much for the vm").
+    public static func inlineAttachments(_ data: [UUID: Data], chat: Chat, onComputer: Set<UUID>, budget: Int = inlineAttachmentBudget) -> [UUID: Data]? {
+        var byID: [UUID: AttachmentReference] = [:]
+        var order: [UUID] = []
+        var newest: Set<UUID> = []
+        for message in chat.messages {
+            guard case .user(let user) = message.body else { continue }
+            newest = Set(user.attachments.map(\.id))
+            for attachment in user.attachments where byID[attachment.id] == nil {
+                byID[attachment.id] = attachment
+                order.append(attachment.id)
+            }
+        }
+        func needed(_ id: UUID) -> Bool {
+            guard let bytes = data[id] else { return false }
+            // A copy made smaller for sending isn't the computer's file, so it still goes.
+            return !(onComputer.contains(id) && bytes.count == byID[id]?.bytes)
+        }
+        var chosen: [UUID: Data] = [:]
+        var used = 0
+        for id in order where newest.contains(id) && needed(id) {
+            chosen[id] = data[id]
+            used += data[id]?.count ?? 0
+        }
+        if used > budget { return nil }
+        for id in order.reversed() where !newest.contains(id) && needed(id) {
+            let size = data[id]?.count ?? 0
+            guard used + size <= budget else { continue }
+            chosen[id] = data[id]
+            used += size
+        }
+        return chosen
     }
 }
 

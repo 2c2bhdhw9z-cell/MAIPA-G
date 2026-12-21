@@ -214,6 +214,9 @@ public actor MCPConnectorSession {
     private let staticHeaders: [String: String]
     private let refreshCredential: CredentialRefresher?
     private let upgradeScopes: ScopeUpgrader?
+    /// A refused sign-in is renewed through `refreshCredential` even without a refresh token: on
+    /// the chat computer, where the phone hands renewed sign-ins over (`HandedOverSignIns`).
+    private let renewsWithoutRefreshToken: Bool
     private var client = Client(name: "MAIPA-G", version: "0.1.0", title: "MAIPA-G", websiteUrl: OpenRouterClient.appURL)
     private var transport: HTTPClientTransport?
     private var connected = false
@@ -232,9 +235,16 @@ public actor MCPConnectorSession {
         transport = nil
     }
 
-    public init(configuration: ConnectorConfiguration, credential: ConnectorCredential? = nil, staticHeaders: [String: String] = [:], refreshCredential: CredentialRefresher? = nil, upgradeScopes: ScopeUpgrader? = nil) {
+    public init(configuration: ConnectorConfiguration, credential: ConnectorCredential? = nil, staticHeaders: [String: String] = [:], refreshCredential: CredentialRefresher? = nil, upgradeScopes: ScopeUpgrader? = nil, renewsWithoutRefreshToken: Bool = false) {
         self.configuration = configuration; self.credential = credential; self.staticHeaders = staticHeaders
         self.refreshCredential = refreshCredential; self.upgradeScopes = upgradeScopes
+        self.renewsWithoutRefreshToken = renewsWithoutRefreshToken
+    }
+
+    /// Whether a refused sign-in can be renewed and the request sent again.
+    private var canRenewSignIn: Bool {
+        guard let credential else { return false }
+        return credential.refreshToken != nil || (renewsWithoutRefreshToken && refreshCredential != nil)
     }
 
     public func connect() async throws {
@@ -273,7 +283,7 @@ public actor MCPConnectorSession {
                 try await authorizeAdditionalScopes(required)
                 return try await listTools()
             }
-            if Self.isAuthorizationFailure(error), credential?.refreshToken != nil {
+            if Self.isAuthorizationFailure(error), canRenewSignIn {
                 try await refreshIfNeeded(force: true)
                 return try await listTools()
             }
@@ -308,7 +318,7 @@ public actor MCPConnectorSession {
                 try await authorizeAdditionalScopes(required)
                 return try await callOnce(tool: name, arguments: arguments)
             }
-            if Self.isAuthorizationFailure(error), credential?.refreshToken != nil {
+            if Self.isAuthorizationFailure(error), canRenewSignIn {
                 // Another call may have renewed the sign-in while this one failed; then it just goes again.
                 if credential?.accessToken == tokenUsed { try await refreshIfNeeded(force: true) }
                 return try await callOnce(tool: name, arguments: arguments)

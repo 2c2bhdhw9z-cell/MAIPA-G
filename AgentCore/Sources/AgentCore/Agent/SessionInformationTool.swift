@@ -72,7 +72,8 @@ public struct UpdateSessionInformationTool: AgentTool {
             understand the task (a short title), when the focus of your work changes, when you're blocked on the person \
             (status "waiting_on_user"), and when the whole task is done (status "completed"). Give only the fields that changed. \
             It doesn't interrupt your work and the person doesn't see it as a message, so still answer in the chat. \
-            Don't call it after every step: only when something above changes. \
+            Don't call it after every step: only when something above changes. Call it in the same step as other tool \
+            calls, never in a step of its own (that makes the person wait a whole extra AI call), and skip it for a quick answer. \
             title: at most 100 characters (about 6 words). description: one or two sentences in the first person, at most 500 \
             characters. Leave status out while you're working.
             """,

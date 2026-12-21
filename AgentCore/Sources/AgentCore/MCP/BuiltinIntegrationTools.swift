@@ -746,14 +746,15 @@ private struct ScopedRESTRequestTool: BuiltinDescribedTool {
             serverName: configuration.displayName,
             originalName: "api_request",
             title: "\(configuration.displayName) API request",
-            description: "Call \(configuration.displayName)'s HTTPS API (pinned to `\(baseHint)`). Pass a relative `path` (e.g. `/projects` or `/messages`), HTTP `method` (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`), optional `query` parameters, and optional JSON `body`.",
+            description: "Call \(configuration.displayName)'s HTTPS API (pinned to `\(baseHint)`). Pass a relative `path` (e.g. `/projects` or `/messages`; query parameters can go on it too), HTTP `method` (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`), optional `query` parameters, and an optional JSON body as `body_json` text (or as a `body` object).",
             inputSchema: [
                 "type": "object",
                 "properties": [
                     "method": ["type": "string", "description": "HTTP method: GET (default), POST, PUT, PATCH, DELETE."],
                     "path": ["type": "string", "description": .string("Relative endpoint path appended to \(baseHint) (for example \"/me\" or \"/tasks\").")],
                     "query": ["type": "object", "description": "Optional query parameters as string key/value pairs."],
-                    "body": ["type": "object", "description": "Optional JSON request body for POST/PUT/PATCH."]
+                    "body_json": ["type": "string", "description": "Optional JSON request body for POST/PUT/PATCH, written as JSON text, for example {\"ref\":\"main\"}."],
+                    "body": ["type": "object", "description": "Optional JSON request body as an object, instead of body_json."]
                 ],
                 "required": ["path"]
             ]
@@ -763,6 +764,24 @@ private struct ScopedRESTRequestTool: BuiltinDescribedTool {
     var name: String { definition.namespacedName }
     var spec: ToolSpec { ToolSpec(name: name, description: definition.description, parameters: definition.inputSchema) }
     var bringsOutsideContent: Bool { true }
+
+    /// The request's JSON body: `body_json` text, else `body` (an object, or JSON text put there).
+    /// Some AIs can only fill a free-form object as {}: GPT-6.3 Astra through a custom gateway
+    /// sent an empty `body` 11 times out of 11 on 20-21 December 2026, so starting a GitHub
+    /// workflow failed with "ref wasn't supplied" again and again.
+    static func requestBody(_ arguments: JSONValue) throws -> JSONValue? {
+        if let text = arguments["body_json"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            guard let parsed = JSONValue.parse(text) else {
+                throw ToolInputError("body_json isn't valid JSON. Write the whole body as JSON text, for example {\"ref\":\"main\"}.")
+            }
+            return parsed
+        }
+        guard let body = arguments["body"], body != .null else { return nil }
+        if case .string(let text) = body, let parsed = JSONValue.parse(text), parsed.objectValue != nil || parsed.arrayValue != nil {
+            return parsed
+        }
+        return body
+    }
 
     func runningSummary(for arguments: JSONValue) -> String {
         let m = (arguments["method"]?.stringValue ?? "GET").uppercased()
@@ -890,7 +909,7 @@ private struct ScopedRESTRequestTool: BuiltinDescribedTool {
         }
 
         var bodyData: Data?
-        if let bodyVal = arguments["body"], bodyVal != .null {
+        if let bodyVal = try Self.requestBody(arguments) {
             headers["Content-Type"] = "application/json"
             bodyData = try JSONEncoder().encode(bodyVal)
         }

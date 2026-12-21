@@ -225,7 +225,7 @@ public struct VMControl: Sendable {
       i=0; while alive && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
       if alive; then kill -KILL -- "-$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null || true; sleep 0.2; fi
     fi
-    rm -rf "$d/state" "$d/staged" "$d/steer" "$d/memories-copy" "$d/seq" "$d/stop" "$d/runner.pid" "$d/awake" "$d/token-refresh.json.gz"
+    rm -rf "$d/state" "$d/staged" "$d/steer" "$d/memories-copy" "$d/seq" "$d/stop" "$d/runner.pid" "$d/awake" "$d/token-refresh.json.gz" "$d/connector-refresh.json.gz"
     """#
 
     /// Runs the runner and holds the Sprite awake while it works, the way the tool setup does
@@ -446,6 +446,13 @@ public struct VMControl: Sendable {
     /// The next MAIPA-G-data token, for a reply that runs past the hour its first one lasts.
     public func handOverDataToken(id: String, token: String) async throws {
         try await upload(try VMCoding.pack(VMSecrets(openRouterKey: nil, githubToken: token)), to: "\(VMRun.folder(id))/\(VMRun.dataTokenRefreshFile)")
+    }
+
+    /// Renewed connector sign-ins for a running reply: each connector's address and access token
+    /// only (never a refresh token, and not its tools), taken by the runner's `HandedOverSignIns`.
+    public func handOverConnectorSignIns(id: String, connectors: [VMConnector]) async throws {
+        let slim = connectors.map { VMConnector(configuration: $0.configuration, tools: [], accessToken: $0.accessToken) }
+        try await upload(try VMCoding.pack(VMSecrets(openRouterKey: nil, githubToken: nil, connectors: slim)), to: "\(VMRun.folder(id))/\(VMRun.connectorSignInsFile)")
     }
 
     /// Why a runner stopped without finishing, as far as the computer can tell, and the last lines
