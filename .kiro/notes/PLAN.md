@@ -1,6 +1,6 @@
 # MAIPA-G plan
 
-**Status (21 December 2026, afternoon Eastern): this batch ("His screenshots of 21 December 2026", at the end) stops a chat's screenshots from pushing replies onto the phone, keeps connector sign-ins (Cloudflare) alive on the computer, lets GitHub API calls carry a body with any AI, and stops the AI spending whole steps on the chat's status. Asked him what "context is never the same" means; not built until he answers.**
+**Status (21 December 2026, afternoon Eastern): this batch ("His screenshots of 21 December 2026", at the end) stops a chat's screenshots from pushing replies onto the phone, keeps connector sign-ins (Cloudflare) alive on the computer, lets GitHub API calls carry a body with any AI, and stops the AI spending whole steps on the chat's status. Build 219 is out. His answer: the Context circle drops; the cause is found and two options are held for his choice (end of the file).**
 
 Confirmed on the owner's phone with build 55 (4:04 PM), build 59 (6:42 PM), and build 60 (7:20 PM):
 saving works (Settings and the side menu showed "Saved just now", and the 173 MB Continuum .ipa is
@@ -1835,3 +1835,28 @@ mentioned in one line, waiting for his yes.
 
 **Asked him:** what "context is never the same" means when he comes back (the number in the
 Context circle, the AI forgetting what it did, or the chat showing something different).
+
+### His answer (21 December 2026, after build 219): the Context circle drops
+"I always end up having less… I get the chat to like 50% context. I'll leave it, come back like 23
+hours later… and then it's at like 26%."
+
+**Cause, from the chat's 112 saved versions:** the circle shows the newest call's size, and it
+drops at the first call of every new reply, never while he's away: 35.0% to 21.5% (9:39 AM reply,
+then 10:56 AM), 20.7% to 14.1%, 17.5% to 9.9%. When a new message starts a reply,
+`Transcript.messages` cuts earlier replies' tool output (results to 6,000 characters for the last
+few messages, 1,500 older; arguments to 4,000 and 600; since 11 and 14 November, to keep calls
+small). In this chat that leaves out about 2 million characters, about 565,000-637,000 tokens
+(54-61% of the window). Kiro, per kiro.dev/docs/compaction.md, keeps the whole conversation and
+only shortens it by compaction near the limit (80% default); its meter only drops then.
+
+**Held for his choice (not built):**
+1. Keep everything, like Kiro: earlier replies go as they were, only compaction at 80% shortens
+   them. In this chat calls would have been about 75% of the window from 10:56 AM (3.5 times
+   bigger) and summarized by 1:57 PM, and the circle drops a lot then. With his AI, calls of
+   145-223K tokens started in 17 s on average and 233-366K in 34-40 s (the 9:39 AM reply), so
+   bigger calls are slower. Code: `Transcript.messages` sends `call.arguments` and
+   `toolResultText(for:)` whole; `condensed`, `condensedArguments` and `ToolResultAge` go;
+   `OlderToolOutputTests`, `CompactionTests.olderArgumentsAreCondensed` and the Build 76 fit test
+   change to "earlier output goes whole until the window is full". Written and tested in the
+   sandbox (533 pass), then set aside unbuilt; redo it from this description if he picks 1.
+2. Keep it as now: smaller, faster calls; the circle keeps dropping at each new message.
