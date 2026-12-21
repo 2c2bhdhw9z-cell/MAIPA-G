@@ -216,6 +216,29 @@ struct ScreenshotChatFixesTests {
         }
     }
 
+    /// "I get the chat to like 50%… come back… it's at like 26%": his 9:39 AM reply ended at 35.0%
+    /// and the next one started at 21.5%, because the last reply's tool output was cut once a new
+    /// message came. The Context circle shows the newest request's size.
+    @Test("Starting the next reply doesn't make the context smaller: the last reply's output still goes whole")
+    func contextDoesNotDropAtTheNextMessage() {
+        var call = ToolCallRecord(id: "read", name: "read_file", arguments: #"{"path":"TelegramSigner/Public/index.html"}"#, summary: "Read")
+        call.result = String(repeating: "<div class=\"signer\">limit 500 MiB</div>\n", count: 600)
+        var step = AssistantStep()
+        step.toolCalls = [call]
+        var chat = Chat()
+        chat.messages = [.user("Upgrade it to 500"), ChatMessage(body: .assistant(AssistantTurn(status: .running, steps: [step])))]
+        func size() -> Int { Transcript.messages(for: chat, systemPrompt: "system").reduce(0) { $0 + Transcript.messageTokens($1) } }
+        let duringReply = size()
+        chat.messages[1].assistantTurn?.status = .done
+        chat.messages += [.user("Which."), ChatMessage(body: .assistant(AssistantTurn()))]
+        #expect(size() >= duringReply)
+        // Still the same after a few more messages.
+        for ask in ["Where.", "There.", "Done."] {
+            chat.messages += [.user(ask), ChatMessage(body: .assistant(AssistantTurn(status: .done)))]
+        }
+        #expect(size() >= duringReply)
+    }
+
     @Test("The chat's status never costs a step of its own")
     func sessionStatusRidesAlong() {
         #expect(SystemPrompt.make(userLogin: nil, repo: nil).contains("never spend a step on it alone"))

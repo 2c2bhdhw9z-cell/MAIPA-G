@@ -226,11 +226,12 @@ public enum Transcript {
                 }
             case .assistant(let turn):
                 let isCurrent = index == lastAssistantIndex && index == chat.messages.count - 1
-                // Earlier replies' tool output is kept short, the way Kiro clears old tool results:
-                // the AI wrote its findings into its answers, and can run a tool again. Sending every
-                // file and API reply again made a 20-message chat 254,000 tokens per step.
-                let age: ToolResultAge = isCurrent ? .current : (index >= max(0, chat.messages.count - 4) ? .recent : .older)
-                let isOlderTurn = age == .older
+                // Earlier replies go to the AI as they were, tool output and tool-call arguments
+                // included, the way Kiro keeps the conversation: only compaction, at 80% of the
+                // window, makes it shorter. Cutting earlier replies' output at every new message made
+                // the context fall from 35% to 21% between two replies and took away what the AI had
+                // read (owner, 21 December 2026: "I always end up having less"; "like you"). Each
+                // result was already kept to its start and end when it came in.
                 // Steps a summary inside this reply already covers aren't sent again.
                 let firstStep = index == point.turnIndex ? point.firstStepIndex : 0
                 for step in turn.steps.dropFirst(firstStep) {
@@ -243,12 +244,12 @@ public enum Transcript {
                     result.append(APIMessage(
                         role: .assistant,
                         content: text.isEmpty ? nil : step.text,
-                        toolCalls: calls.isEmpty ? nil : calls.map { APIToolCall(id: $0.id, name: $0.name, arguments: condensedArguments($0.arguments, age: age)) },
+                        toolCalls: calls.isEmpty ? nil : calls.map { APIToolCall(id: $0.id, name: $0.name, arguments: $0.arguments) },
                         reasoningDetails: isCurrent && !step.reasoningDetails.isEmpty ? step.reasoningDetails : nil
                     ))
                     var stepVisionImages: [ToolInlineImage] = []
                     for call in calls {
-                        result.append(.tool(id: call.id, toolResultText(for: call, turnIsCurrent: isCurrent, isOlderTurn: isOlderTurn, age: age)))
+                        result.append(.tool(id: call.id, toolResultText(for: call)))
                         if isCurrent, readsImages, let imgs = toolInlineImages[call.id], !imgs.isEmpty {
                             stepVisionImages.append(contentsOf: imgs)
                         }
@@ -320,44 +321,6 @@ public enum Transcript {
         return CompactionPoint(summary: compaction.summary, firstIncludedIndex: ask, turnIndex: turnIndex, firstStepIndex: firstStep)
     }
 
-    /// Tool-call arguments of earlier replies, kept short the way their results are: a file the
-    /// AI wrote long ago (an edit_file or create_file of thousands of characters) went to the AI
-    /// again in full on every step. Each long text value keeps its start and says how much was
-    /// left out, and the arguments stay valid JSON.
-    static let olderArgumentCharacters = 600
-    static let recentArgumentCharacters = 4_000
-
-    static func condensedArguments(_ arguments: String, age: ToolResultAge) -> String {
-        let limit: Int
-        switch age {
-        case .current: return arguments
-        case .recent: limit = recentArgumentCharacters
-        case .older: limit = olderArgumentCharacters
-        }
-        guard arguments.count > limit, case .object(var object)? = JSONValue.parse(Data(arguments.utf8)) else { return arguments }
-        let valueLimit = max(limit / 4, 120)
-        for (key, value) in object {
-            guard case .string(let text) = value, text.count > valueLimit else { continue }
-            let keep = valueLimit * 2 / 3
-            object[key] = .string(String(text.prefix(keep)) + "…[\(text.count - keep) more characters left out of this earlier call]")
-        }
-        let condensed = JSONValue.object(object).jsonString()
-        return condensed.count < arguments.count ? condensed : arguments
-    }
-
-    enum ToolResultAge { case current, recent, older }
-    /// Most characters of one tool result sent again in a later reply: the reply before this one,
-    /// and anything older.
-    static let recentToolResultCharacters = 6_000
-    static let olderToolResultCharacters = 1_500
-
-    static func condensed(_ result: String, limit: Int, tool: String) -> String {
-        guard result.count > limit else { return result }
-        let head = result.prefix(limit * 2 / 3)
-        let tail = result.suffix(limit / 4)
-        return "\(head)\n\n[… \(result.count - head.count - tail.count) characters of this earlier \(tool) output left out to keep replies fast; run it again if you need them …]\n\n\(tail)"
-    }
-
     /// How a message sent while the AI works reaches it: Kiro's live-steering wording. Several
     /// messages taken at the same step go together, separated by a blank line, as Kiro does.
     static func liveSteeringMessage(_ messages: [String]) -> String {
@@ -374,7 +337,9 @@ public enum Transcript {
         """
     }
 
-    static func toolResultText(for call: ToolCallRecord, turnIsCurrent: Bool, isOlderTurn: Bool = false, age: ToolResultAge? = nil) -> String {
+    /// What the AI is sent for one tool call, in this reply or an earlier one: its whole result
+    /// (kept to `maxToolResultCharacters`, start and end), wrapped as untrusted data.
+    static func toolResultText(for call: ToolCallRecord) -> String {
         if SubagentTools.isSubagentTool(call.name),
            (call.result == nil || call.result == "Interrupted when the app closed.") {
             let actionsDone = (call.subagents ?? []).reduce(0) { $0 + $1.toolCallCount }
@@ -382,13 +347,7 @@ public enum Transcript {
             return "This sub-agent run was paused before finishing\(progressNote) (not a tool failure). Sub-agent launching works normally — launch sub-agents in parallel to continue."
         }
         if let result = call.result {
-            let effectiveResult: String
-            switch age ?? (turnIsCurrent ? .current : (isOlderTurn ? .older : .recent)) {
-            case .current: effectiveResult = result
-            case .recent: effectiveResult = condensed(result, limit: recentToolResultCharacters, tool: call.name)
-            case .older: effectiveResult = condensed(result, limit: olderToolResultCharacters, tool: call.name)
-            }
-            return wrappedToolResult(effectiveResult, tool: call.name)
+            return wrappedToolResult(result, tool: call.name)
         }
         // ask_user answers came directly from the person through the app, rather than from a tool,
         // so they retain user authority.

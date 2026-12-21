@@ -176,8 +176,10 @@ struct Build76ParityTests {
         #expect(transport.requestCount == 2)
     }
 
-    @Test("Transcript slims bloated older tool outputs without firing trimmed notice")
-    func transcriptSlimsOlderToolOutputsWithoutTrimmedNotice() {
+    /// Owner, 21 December 2026: earlier replies' output goes whole, as in Kiro; only a request
+    /// that would pass the window drops it, and then the person's own messages stay.
+    @Test("An earlier reply's big tool output goes whole while it fits, and goes first only when the window is full")
+    func olderToolOutputsGoWholeUntilTheWindowIsFull() {
         let hugeToolOutput = String(repeating: "line of verbose log output\n", count: 1_500)
         var oldCall = ToolCallRecord(id: "t1", name: "read_file", arguments: "{\"path\":\"a.swift\"}", summary: "Read a.swift", status: .done)
         oldCall.result = hugeToolOutput
@@ -201,9 +203,13 @@ struct Build76ParityTests {
             .user("Final follow-up?")
         ]
         let built = Transcript.messages(for: chat, systemPrompt: "System")
-        let fitted = Transcript.fit(built, budget: 6_500)
-        #expect(fitted.trimmed == false)
-        #expect(fitted.messages.contains { $0.role == APIMessage.Role.user && ($0.content?.contains("Check a.swift") == true) })
+        // Kept to its start and end when it came (30,000 characters), and no shorter after that.
+        #expect(built.contains { $0.role == APIMessage.Role.tool && ($0.content?.count ?? 0) > 25_000 })
+        let roomy = Transcript.fit(built, budget: 200_000)
+        #expect(roomy.trimmed == false)
+        let full = Transcript.fit(built, budget: 6_500)
+        #expect(full.trimmed)
+        #expect(full.messages.contains { $0.role == APIMessage.Role.user && ($0.content?.contains("Check a.swift") == true) })
     }
 
     @Test("ChangeWorkspace blocks .. path traversal and OAuthURLPolicy discovers origin-root metadata")

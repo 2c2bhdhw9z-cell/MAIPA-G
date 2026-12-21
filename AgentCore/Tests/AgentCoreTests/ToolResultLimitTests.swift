@@ -34,21 +34,19 @@ struct ToolResultLimitTests {
         #expect(capped[end.upperBound...].allSatisfy { String($0) == character })
     }
 
-    @Test func replayCapsCurrentRecentAndOlderResultsIncludingJSONEscaping() throws {
+    @Test func replayCapsResultsIncludingJSONEscaping() throws {
         // Quotes, backslashes and control characters expand when encoded in the envelope.
         for unit in ["x", "\"\\\n\t\u{0000}", "👩🏽‍💻"] {
             let text = String(repeating: unit, count: 80_001)
             var call = ToolCallRecord(id: "large", name: "read_file", arguments: "{}", summary: "Read file")
             call.result = text
-            for (current, older) in [(true, false), (false, false), (false, true)] {
-                let output = Transcript.toolResultText(for: call, turnIsCurrent: current, isOlderTurn: older)
-                #expect(output.count <= Self.limit)
-                let jsonStart = try #require(output.firstIndex(of: "{"))
-                let envelope = try #require(JSONValue.parse(String(output[jsonStart...])))
-                #expect(envelope["kind"]?.stringValue == "untrusted_tool_data")
-                #expect(envelope["tool"]?.stringValue == "read_file")
-                #expect(envelope["content"]?.stringValue?.hasPrefix(unit) == true)
-            }
+            let output = Transcript.toolResultText(for: call)
+            #expect(output.count <= Self.limit)
+            let jsonStart = try #require(output.firstIndex(of: "{"))
+            let envelope = try #require(JSONValue.parse(String(output[jsonStart...])))
+            #expect(envelope["kind"]?.stringValue == "untrusted_tool_data")
+            #expect(envelope["tool"]?.stringValue == "read_file")
+            #expect(envelope["content"]?.stringValue?.hasPrefix(unit) == true)
             #expect(call.result == text)
         }
     }
@@ -56,7 +54,7 @@ struct ToolResultLimitTests {
     @Test func oversizedToolNameCannotBypassCap() throws {
         var call = ToolCallRecord(id: "unknown", name: String(repeating: "x", count: 30_000), arguments: "{}", summary: "Unknown tool")
         call.result = "Unknown tool"
-        let output = Transcript.toolResultText(for: call, turnIsCurrent: true)
+        let output = Transcript.toolResultText(for: call)
         #expect(output.count <= Self.limit)
         let jsonStart = try #require(output.firstIndex(of: "{"))
         #expect(JSONValue.parse(String(output[jsonStart...])) != nil)
@@ -64,9 +62,9 @@ struct ToolResultLimitTests {
 
     @Test func replayKeepsSmallResultAndInterruptedCall() throws {
         var call = ToolCallRecord(id: "small", name: "read_file", arguments: "{}", summary: "Read file")
-        #expect(Transcript.toolResultText(for: call, turnIsCurrent: true) == Transcript.interruptedToolResult)
+        #expect(Transcript.toolResultText(for: call) == Transcript.interruptedToolResult)
         call.result = "short \"quoted\" output\n"
-        let output = Transcript.toolResultText(for: call, turnIsCurrent: true)
+        let output = Transcript.toolResultText(for: call)
         let jsonStart = try #require(output.firstIndex(of: "{"))
         let envelope = try #require(JSONValue.parse(String(output[jsonStart...])))
         #expect(envelope["content"]?.stringValue == call.result)
@@ -142,23 +140,33 @@ private struct LargeResultTool: AgentTool {
     }
 }
 
-@Suite("Earlier tool output is kept short")
+@Suite("Earlier tool output stays whole")
 struct OlderToolOutputTests {
-    /// 11 November 2026: a 20-message chat resent 254,000 tokens on every step, almost all of it
-    /// earlier replies' file reads and GitHub answers.
-    @Test("The current reply sees everything; the last one a few thousand characters; older ones a summary line's worth")
-    func shrinksWithAge() throws {
-        var call = ToolCallRecord(id: "big", name: "mcp_github_api_request", arguments: "{}", summary: "GitHub")
-        call.result = String(repeating: "a", count: 18_000)
-        let current = Transcript.toolResultText(for: call, turnIsCurrent: true, age: .current)
-        let recent = Transcript.toolResultText(for: call, turnIsCurrent: false, age: .recent)
-        let older = Transcript.toolResultText(for: call, turnIsCurrent: false, age: .older)
-        #expect(current.count > 18_000)
-        #expect(recent.count < 7_000)
-        #expect(older.count < 2_200)
-        #expect(older.contains("run it again if you need them"))
-        var small = call
-        small.result = "HTTP 200 ok"
-        #expect(Transcript.toolResultText(for: small, turnIsCurrent: false, age: .older).contains("HTTP 200 ok"))
+    /// Owner, 21 December 2026: "I always end up having less". Earlier replies' output used to be
+    /// cut at every new message (6,000 then 1,500 characters a result), so the context fell from
+    /// 35% to 21% between two replies. Like Kiro, only compaction makes the history shorter now.
+    @Test("An earlier reply's tool results and arguments go to the AI as they were, however old")
+    func earlierRepliesGoWhole() throws {
+        let result = String(repeating: "a", count: 18_000)
+        let written = JSONValue.object(["path": "Sources/App.swift", "content": .string(String(repeating: "let value = 1\n", count: 600))]).jsonString()
+        var chat = Chat()
+        for index in 0..<6 {
+            var read = ToolCallRecord(id: "read-\(index)", name: "mcp_github_api_request", arguments: written, summary: "GitHub")
+            read.result = result
+            var step = AssistantStep()
+            step.toolCalls = [read]
+            var turn = AssistantTurn(status: .done)
+            turn.steps = [step]
+            chat.messages.append(.user("ask \(index)"))
+            chat.messages.append(ChatMessage(body: .assistant(turn)))
+        }
+        chat.messages.append(.user("and now?"))
+        chat.messages.append(ChatMessage(body: .assistant(AssistantTurn())))
+        let messages = Transcript.messages(for: chat, systemPrompt: "system")
+        let results = messages.filter { $0.role == .tool }.compactMap(\.content)
+        #expect(results.count == 6)
+        #expect(results.allSatisfy { $0.contains(result) })
+        let arguments = messages.compactMap(\.toolCalls).flatMap { $0 }.map(\.function.arguments)
+        #expect(arguments.count == 6 && arguments.allSatisfy { $0 == written })
     }
 }

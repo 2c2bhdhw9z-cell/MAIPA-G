@@ -188,17 +188,4 @@ struct CompactionTests {
         #expect(unmatched.contains("first ask") && !unmatched.contains("SUMMARY-TEXT"))
     }
 
-    @Test("Earlier replies' long tool-call arguments are kept short and stay valid JSON; this reply's are whole")
-    func olderArgumentsAreCondensed() throws {
-        let content = String(repeating: "let value = 1\n", count: 600)
-        let arguments = JSONValue.object(["path": "Sources/App.swift", "content": .string(content)]).jsonString()
-        let older = Transcript.condensedArguments(arguments, age: .older)
-        let parsed = try #require(JSONValue.parse(Data(older.utf8)))
-        #expect(parsed["path"]?.stringValue == "Sources/App.swift")
-        #expect(older.count < 700)
-        #expect(parsed["content"]?.stringValue?.contains("more characters left out of this earlier call") == true)
-        #expect(Transcript.condensedArguments(arguments, age: .current) == arguments)
-        #expect(Transcript.condensedArguments(#"{"path":"a"}"#, age: .older) == #"{"path":"a"}"#)
-        #expect(Transcript.condensedArguments("not json " + content, age: .older) == "not json " + content)
-    }
 }

@@ -445,7 +445,7 @@ struct Build85Tests {
         let legacyResolved = SubagentRunItem.resolvedItems(for: legacyCall)
         #expect(legacyResolved.first?.status == .cancelled)
 
-        let transcriptNote = Transcript.toolResultText(for: legacyCall, turnIsCurrent: false)
+        let transcriptNote = Transcript.toolResultText(for: legacyCall)
         #expect(transcriptNote.contains("not a tool failure"))
         #expect(!transcriptNote.contains("This tool did not finish"))
     }

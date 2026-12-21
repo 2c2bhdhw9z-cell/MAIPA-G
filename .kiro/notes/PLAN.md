@@ -1,6 +1,6 @@
 # MAIPA-G plan
 
-**Status (21 December 2026, afternoon Eastern): this batch ("His screenshots of 21 December 2026", at the end) stops a chat's screenshots from pushing replies onto the phone, keeps connector sign-ins (Cloudflare) alive on the computer, lets GitHub API calls carry a body with any AI, and stops the AI spending whole steps on the chat's status. Build 219 is out. His answer: the Context circle drops; the cause is found and two options are held for his choice (end of the file).**
+**Status (21 December 2026, afternoon Eastern): this batch ("His screenshots of 21 December 2026", at the end) stops a chat's screenshots from pushing replies onto the phone, keeps connector sign-ins (Cloudflare) alive on the computer, lets GitHub API calls carry a body with any AI, and stops the AI spending whole steps on the chat's status. Build 219 is out. The Context circle dropped at each new reply because earlier replies' tool output was cut; he chose Kiro's way ("like you"), so the next build keeps everything until compaction at 80% (end of the file).**
 
 Confirmed on the owner's phone with build 55 (4:04 PM), build 59 (6:42 PM), and build 60 (7:20 PM):
 saving works (Settings and the side menu showed "Saved just now", and the 173 MB Continuum .ipa is
@@ -1857,6 +1857,10 @@ only shortens it by compaction near the limit (80% default); its meter only drop
    bigger calls are slower. Code: `Transcript.messages` sends `call.arguments` and
    `toolResultText(for:)` whole; `condensed`, `condensedArguments` and `ToolResultAge` go;
    `OlderToolOutputTests`, `CompactionTests.olderArgumentsAreCondensed` and the Build 76 fit test
-   change to "earlier output goes whole until the window is full". Written and tested in the
-   sandbox (533 pass), then set aside unbuilt; redo it from this description if he picks 1.
+   change to "earlier output goes whole until the window is full".
 2. Keep it as now: smaller, faster calls; the circle keeps dropping at each new message.
+
+**His answer: "idFk I guess like you…"**, so 1, Kiro's way (his rule: a choice left to Kiro copies
+Kiro's factory behaviour). Built as described in 1, the next build after 219. Tests:
+`OlderToolOutputTests`, `ScreenshotChatFixesTests.contextDoesNotDropAtTheNextMessage`, the Build 76
+fit test.
